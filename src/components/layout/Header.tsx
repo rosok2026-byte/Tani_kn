@@ -4,18 +4,32 @@ import React, { useState } from "react";
 import { Search, Bell, Settings, ChevronDown, User, LogOut, Menu } from "lucide-react";
 import { Input } from "@/components/ui/Input";
 import { currentUser } from "@/data/mockData";
-import { ROLE_LABELS, formatDateTime } from "@/lib/utils";
+import { ROLE_LABELS } from "@/lib/utils";
+import { logout } from "@/lib/api";
 
 interface HeaderProps {
   title: string;
   subtitle?: string;
   onMenuClick?: () => void;
   actions?: React.ReactNode;
+  user?: Record<string, unknown> | null;
 }
 
-export function Header({ title, subtitle, onMenuClick, actions }: HeaderProps) {
+export function Header({ title, subtitle, onMenuClick, actions, user }: HeaderProps) {
   const [showNotif, setShowNotif] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+
+  const displayName =
+    (user?.name as string) ||
+    (user?.full_name as string) ||
+    currentUser.name;
+  const displayEmail = (user?.email as string) || currentUser.email;
+  const displayRole = ((user?.role as string) || currentUser.role) as keyof typeof ROLE_LABELS;
+
+  async function handleLogout() {
+    await logout();
+    window.location.assign("/login");
+  }
 
   const now = new Date().toLocaleString("id-ID", {
     weekday: "long",
@@ -108,11 +122,11 @@ export function Header({ title, subtitle, onMenuClick, actions }: HeaderProps) {
           className="flex items-center gap-2.5 pl-2 pr-3 py-1.5 rounded-xl hover:bg-gray-100 transition-colors"
         >
           <div className="w-8 h-8 bg-gradient-to-br from-green-400 to-emerald-500 rounded-xl flex items-center justify-center">
-            <span className="text-white font-bold text-sm">{currentUser.name.charAt(0)}</span>
+            <span className="text-white font-bold text-sm">{displayName.charAt(0)}</span>
           </div>
           <div className="hidden sm:block text-left">
-            <p className="text-sm font-semibold text-gray-900 leading-tight">{currentUser.name.split(" ")[0]}</p>
-            <p className="text-xs text-gray-500">{ROLE_LABELS[currentUser.role]}</p>
+            <p className="text-sm font-semibold text-gray-900 leading-tight">{displayName.split(" ")[0]}</p>
+            <p className="text-xs text-gray-500">{ROLE_LABELS[displayRole] || displayRole}</p>
           </div>
           <ChevronDown className="w-4 h-4 text-gray-400 hidden sm:block" />
         </button>
@@ -122,10 +136,10 @@ export function Header({ title, subtitle, onMenuClick, actions }: HeaderProps) {
             <div className="fixed inset-0 z-40" onClick={() => setShowProfile(false)} />
             <div className="absolute right-0 top-full mt-2 w-56 bg-white rounded-2xl shadow-xl border border-gray-100 z-50 overflow-hidden">
               <div className="p-4 border-b border-gray-100">
-                <p className="font-semibold text-gray-900 text-sm">{currentUser.name}</p>
-                <p className="text-xs text-gray-500">{currentUser.email}</p>
+                <p className="font-semibold text-gray-900 text-sm">{displayName}</p>
+                <p className="text-xs text-gray-500">{displayEmail}</p>
                 <span className="inline-flex items-center mt-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-700">
-                  {ROLE_LABELS[currentUser.role]}
+                  {ROLE_LABELS[displayRole] || displayRole}
                 </span>
               </div>
               <div className="p-2">
@@ -139,7 +153,10 @@ export function Header({ title, subtitle, onMenuClick, actions }: HeaderProps) {
                 </button>
               </div>
               <div className="p-2 border-t border-gray-100">
-                <button className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-red-600 hover:bg-red-50 transition-colors">
+                <button
+                  onClick={handleLogout}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm text-red-600 hover:bg-red-50 transition-colors"
+                >
                   <LogOut className="w-4 h-4" />
                   Keluar
                 </button>

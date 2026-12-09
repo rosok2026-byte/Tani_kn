@@ -40,7 +40,13 @@ Salin isi `supabase/migrations/002_rls_policies.sql` → paste → Run
 ### 4c. Fungsi & Trigger
 Salin isi `supabase/migrations/003_functions.sql` → paste → Run
 
-### 4d. Seed data (opsional, untuk development)
+### 4d. Hak akses database
+Salin isi `supabase/migrations/004_grant_permissions.sql` → paste → Run
+
+### 4e. Perbaikan jenis penyesuaian stok
+Salin isi `supabase/migrations/005_stock_adjustment_type.sql` → paste → Run
+
+### 4f. Seed data (opsional, untuk development)
 Salin isi `supabase/seed/seed.sql` → paste → Run
 
 ## Langkah 5 — Buat Akun Owner
@@ -103,6 +109,13 @@ Jika `.env.local` belum diisi, app otomatis berjalan dengan **mock data**
 (data statis dari `src/data/mockData.ts`). Cocok untuk demo UI.
 
 ---
+
+## Environment Variables di Vercel
+
+Di **Project Settings → Environment Variables**, tambahkan untuk Production, Preview, dan Development:
+
+- `NEXT_PUBLIC_SUPABASE_URL` — Project URL dari Supabase.
+- `NEXT_PUBLIC_SUPABASE_ANON_KEY` — publishable/anon key dari Supabase.
 
 ## Catatan Keamanan
 

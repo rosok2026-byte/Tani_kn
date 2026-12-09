@@ -1,14 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
-import { mockExpenses, mockExpenseCategories } from "@/data/mockData";
 import { formatIDR, formatDate, PAYMENT_METHOD_LABELS } from "@/lib/utils";
-import type { Expense } from "@/types";
+import type { Expense, ExpenseCategory } from "@/types";
+import { createExpense, fetchExpenseCategories, fetchExpenses, voidExpense, type ExpenseRow, type ExpenseCategoryRow } from "@/lib/api";
 import {
   Plus, Search, Wallet, TrendingDown, Eye, XCircle, Download,
   X, CheckCircle, Banknote, Smartphone, CreditCard, AlertCircle,
@@ -34,17 +34,39 @@ const EMPTY_FORM: ExpenseForm = {
   receipt_url: "",
 };
 
+function mapExpenseRow(row: ExpenseRow): Expense {
+  return {
+    id: row.id,
+    categoryId: row.category_id,
+    categoryName: row.category_name ?? "",
+    amount: row.amount,
+    method: row.method as Expense["method"],
+    description: row.description,
+    date: row.expense_date,
+    status: row.status as Expense["status"],
+    createdBy: row.created_by ?? "",
+    createdAt: row.created_at,
+  };
+}
+
+function mapExpenseCategory(row: ExpenseCategoryRow): ExpenseCategory {
+  return { id: row.id, name: row.name, color: row.color ?? "#64748b", icon: row.icon ?? "" };
+}
+
 function AddExpenseModal({
   onClose,
   onSaved,
+  categories,
 }: {
   onClose: () => void;
-  onSaved: (expense: Partial<Expense>) => void;
+  onSaved: (expense: Partial<Expense>) => Promise<void>;
+  categories: ExpenseCategory[];
 }) {
   const [form, setForm] = useState<ExpenseForm>(EMPTY_FORM);
   const [step, setStep] = useState<"form" | "confirm" | "success">("form");
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   function set<K extends keyof ExpenseForm>(field: K, value: ExpenseForm[K]) {
     setForm(f => ({ ...f, [field]: value }));
@@ -52,7 +74,7 @@ function AddExpenseModal({
   }
 
   const amountNum = parseFloat(form.amount) || 0;
-  const selectedCat = mockExpenseCategories.find(c => c.id === form.category_id);
+  const selectedCat = categories.find(c => c.id === form.category_id);
 
   function validate() {
     const e: Record<string, string> = {};
@@ -65,21 +87,33 @@ function AddExpenseModal({
   }
 
   async function handleSave() {
+    if (!validate()) return;
     setSaving(true);
-    await new Promise(r => setTimeout(r, 700));
-    setSaving(false);
-    onSaved({
-      categoryId: form.category_id,
-      categoryName: selectedCat?.name ?? "",
-      amount: amountNum,
-      method: form.method as Expense["method"],
-      description: form.description,
-      date: form.expense_date,
-      status: "active",
-      createdBy: "Pak Budi Santoso",
-      createdAt: new Date().toISOString(),
-    });
-    setStep("success");
+    setSaveError("");
+    try {
+      const { id } = await createExpense({
+        category_id: form.category_id,
+        amount: amountNum,
+        method: form.method,
+        description: form.description.trim(),
+        expense_date: form.expense_date,
+      });
+      await onSaved({
+        id,
+        categoryId: form.category_id,
+        categoryName: selectedCat?.name ?? "",
+        amount: amountNum,
+        method: form.method as Expense["method"],
+        description: form.description.trim(),
+        date: form.expense_date,
+        status: "active",
+      });
+      setStep("success");
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Pengeluaran gagal disimpan.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   // Quick amount presets
@@ -190,7 +224,7 @@ function AddExpenseModal({
                   Kategori <span className="text-red-500">*</span>
                 </label>
                 <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                  {mockExpenseCategories.map(cat => (
+                  {categories.map(cat => (
                     <button
                       key={cat.id}
                       onClick={() => set("category_id", cat.id)}
@@ -394,6 +428,7 @@ function AddExpenseModal({
           )}
           {step === "confirm" && (
             <>
+              {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
               <Button variant="outline" className="flex-1" onClick={() => setStep("form")} disabled={saving}>
                 ← Kembali
               </Button>
@@ -418,14 +453,39 @@ export default function ExpensesPage() {
   const [catFilter, setCatFilter] = useState("all");
   const [showForm, setShowForm] = useState(false);
 
-  // State lokal untuk expenses — prepend yang baru
-  const [expenses, setExpenses] = useState(mockExpenses);
+  const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [categories, setCategories] = useState<ExpenseCategory[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState("");
+
+  async function reloadExpenses() {
+    const [expenseResult, categoryRows] = await Promise.all([
+      fetchExpenses({ page: 1 }), fetchExpenseCategories(),
+    ]);
+    setExpenses(expenseResult.data.map(mapExpenseRow));
+    setCategories(categoryRows.map(mapExpenseCategory));
+  }
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchExpenses({ page: 1 }), fetchExpenseCategories()])
+      .then(([expenseResult, categoryRows]) => {
+        if (!active) return;
+        setExpenses(expenseResult.data.map(mapExpenseRow));
+        setCategories(categoryRows.map(mapExpenseCategory));
+      })
+      .catch((error: unknown) => {
+        if (active) setPageError(error instanceof Error ? error.message : "Gagal memuat pengeluaran.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   const totalExpenses = expenses
     .filter(e => e.status === "active")
     .reduce((s, e) => s + e.amount, 0);
 
-  const byCategory = mockExpenseCategories.map(cat => ({
+  const byCategory = categories.map(cat => ({
     name: cat.name,
     icon: cat.icon,
     total: expenses.filter(e => e.categoryId === cat.id && e.status === "active").reduce((s, e) => s + e.amount, 0),
@@ -440,26 +500,17 @@ export default function ExpensesPage() {
     return matchSearch && matchCat;
   });
 
-  function handleSaved(exp: Partial<Expense>) {
-    const newExp: Expense = {
-      id: `exp-${Date.now()}`,
-      categoryId: exp.categoryId ?? "",
-      categoryName: exp.categoryName ?? "",
-      amount: exp.amount ?? 0,
-      method: exp.method ?? "tunai",
-      description: exp.description ?? "",
-      date: exp.date ?? new Date().toISOString().slice(0, 10),
-      status: "active",
-      createdBy: exp.createdBy ?? "Pak Budi Santoso",
-      createdAt: exp.createdAt ?? new Date().toISOString(),
-    };
-    setExpenses(prev => [newExp, ...prev]);
+  async function handleSaved() {
+    await reloadExpenses();
   }
 
-  function handleVoid(id: string) {
-    setExpenses(prev =>
-      prev.map(e => e.id === id ? { ...e, status: "voided" as const } : e)
-    );
+  async function handleVoid(id: string) {
+    try {
+      await voidExpense(id, "Dibatalkan dari halaman Pengeluaran");
+      setExpenses(prev => prev.map(e => e.id === id ? { ...e, status: "voided" } : e));
+    } catch (error) {
+      setPageError(error instanceof Error ? error.message : "Pengeluaran gagal dibatalkan.");
+    }
   }
 
   return (
@@ -478,6 +529,8 @@ export default function ExpensesPage() {
       }
     >
       <div className="space-y-5">
+        {loading && <p role="status" className="text-sm text-gray-500">Memuat pengeluaran...</p>}
+        {pageError && <p role="alert" className="text-sm text-red-600">{pageError}</p>}
 
         {/* Stats */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -547,7 +600,7 @@ export default function ExpensesPage() {
             className="h-10 rounded-xl border border-gray-200 px-3 text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
           >
             <option value="all">Semua Kategori</option>
-            {mockExpenseCategories.map(c => (
+            {categories.map(c => (
               <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
             ))}
           </select>
@@ -579,14 +632,13 @@ export default function ExpensesPage() {
                 </thead>
                 <tbody className="divide-y divide-gray-50">
                   {filtered.map(expense => {
-                    const cat = mockExpenseCategories.find(c => c.id === expense.categoryId);
-                    const isNew = !mockExpenses.find(e => e.id === expense.id);
+                    const cat = categories.find(c => c.id === expense.categoryId);
                     return (
                       <tr
                         key={expense.id}
                         className={`hover:bg-gray-50 transition-colors group ${
                           expense.status === "voided" ? "opacity-50" : ""
-                        } ${isNew ? "bg-green-50/40" : ""}`}
+                        }`}
                       >
                         <td className="px-5 py-4">
                           <p className="text-sm font-medium text-gray-700">{formatDate(expense.date)}</p>
@@ -600,9 +652,6 @@ export default function ExpensesPage() {
                         <td className="px-5 py-4">
                           <p className="text-sm text-gray-800">{expense.description}</p>
                           <p className="text-xs text-gray-400">{expense.createdBy}</p>
-                          {isNew && (
-                            <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-medium">Baru</span>
-                          )}
                         </td>
                         <td className="px-5 py-4 text-right">
                           <p className={`font-bold ${expense.status === "voided" ? "text-gray-400 line-through" : "text-red-600"}`}>
@@ -668,9 +717,8 @@ export default function ExpensesPage() {
       {showForm && (
         <AddExpenseModal
           onClose={() => setShowForm(false)}
-          onSaved={(exp) => {
-            handleSaved(exp);
-          }}
+          onSaved={handleSaved}
+          categories={categories}
         />
       )}
     </AppLayout>

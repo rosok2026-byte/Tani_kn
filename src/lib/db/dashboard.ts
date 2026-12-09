@@ -17,9 +17,9 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
     .lte("created_at", to);
 
   const salesRows = (salesData ?? []) as Array<{ total: number; price_type: string }>;
-  const salesNet  = salesRows.reduce((s, r) => s + r.total, 0);
-  const cashSales = salesRows.filter((r) => r.price_type === "cash").reduce((s, r) => s + r.total, 0);
-  const creditNew = salesRows.filter((r) => r.price_type === "credit").reduce((s, r) => s + r.total, 0);
+  const salesNet  = salesRows.reduce((s, r) => s + Number(r.total), 0);
+  const cashSales = salesRows.filter((r) => r.price_type === "cash").reduce((s, r) => s + Number(r.total), 0);
+  const creditNew = salesRows.filter((r) => r.price_type === "credit").reduce((s, r) => s + Number(r.total), 0);
   const txCount   = salesRows.length;
 
   // 2. Pembayaran bon
@@ -31,7 +31,7 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
     .lte("payment_date", to.slice(0, 10));
 
   const creditPayments = ((paymentsData ?? []) as Array<{ amount: number }>)
-    .reduce((s, r) => s + r.amount, 0);
+    .reduce((s, r) => s + Number(r.amount), 0);
   const cashIn = cashSales + creditPayments;
 
   // 3. Pengeluaran
@@ -44,7 +44,7 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
     .lte("expense_date", to.slice(0, 10));
 
   const expenses = ((expData ?? []) as Array<{ amount: number }>)
-    .reduce((s, r) => s + r.amount, 0);
+    .reduce((s, r) => s + Number(r.amount), 0);
 
   // 4. HPP
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -56,7 +56,7 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
     .lte("sales.created_at", to);
 
   const hpp = ((itemsData ?? []) as Array<{ base_quantity: number; unit_cost_snapshot: number }>)
-    .reduce((s, r) => s + r.base_quantity * r.unit_cost_snapshot, 0);
+    .reduce((s, r) => s + Number(r.base_quantity) * Number(r.unit_cost_snapshot), 0);
   const grossProfit = salesNet - hpp;
 
   // 5. Stok rendah
@@ -68,7 +68,7 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
 
   const lowStockCount = ((stockData ?? []) as Array<{
     on_hand: number; products: { min_stock: number };
-  }>).filter((r) => r.on_hand <= r.products.min_stock).length;
+  }>).filter((r) => Number(r.on_hand) <= Number(r.products.min_stock)).length;
 
   // 6. Saldo bon
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -78,7 +78,7 @@ export async function getDashboardKPI(dateFrom?: string, dateTo?: string) {
     .in("status", ["open", "partial", "overdue"]);
 
   const creditBalance = ((creditData ?? []) as Array<{ balance: number }>)
-    .reduce((s, r) => s + r.balance, 0);
+    .reduce((s, r) => s + Number(r.balance), 0);
 
   return {
     salesNet, cashIn, newCredit: creditNew, creditPayments,
@@ -118,9 +118,10 @@ export async function getSalesTrend(days = 7) {
     });
     const existing = map.get(key);
     if (existing) {
-      existing.sales += row.total;
-      if (row.price_type === "cash") existing.cash += row.total;
-      else existing.credit += row.total;
+      const total = Number(row.total);
+      existing.sales += total;
+      if (row.price_type === "cash") existing.cash += total;
+      else existing.credit += total;
     }
   }
 

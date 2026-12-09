@@ -6,9 +6,17 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { mockProducts, mockCustomers } from "@/data/mockData";
 import { formatIDR, getStockStatus } from "@/lib/utils";
-import type { Product, ProductUnit } from "@/types";
+import {
+  fetchActiveSeason,
+  fetchApprovedCreditMarkup,
+  fetchCustomers,
+  fetchProducts,
+  finalizeSale,
+  USE_SUPABASE,
+  type Product as ApiProduct,
+  type CustomerRow,
+} from "@/lib/api";
 import {
   Search,
   Plus,
@@ -33,13 +41,89 @@ interface CartItem {
   productId: string;
   productName: string;
   productSku: string;
-  unit: ProductUnit;
+  unit: POSUnit;
   quantity: number;
   unitPrice: number;
   discount: number;
   lineTotal: number;
   isSubsidized: boolean;
   currentStock: number;
+}
+
+interface POSUnit {
+  unitId: string;
+  unitName: string;
+  unitSymbol: string;
+  factorToBase: number;
+  isBase: boolean;
+  sellable: boolean;
+  cashPrice: number;
+}
+
+interface POSProduct {
+  id: string;
+  sku: string;
+  barcode: string | null;
+  name: string;
+  isSubsidized: boolean;
+  isActive: boolean;
+  currentStock: number;
+  minStock: number;
+  baseUnitSymbol: string;
+  units: POSUnit[];
+}
+
+interface POSCustomer {
+  id: string;
+  name: string;
+  phone: string | null;
+  isRegular: boolean;
+  isActive: boolean;
+  isBlocked: boolean;
+  blockReason: string | null;
+  validTxCount: number;
+  eligibleForCredit: boolean;
+  creditBalance: number;
+  creditLimit: number;
+}
+
+function mapProduct(product: ApiProduct): POSProduct {
+  return {
+    id: product.id,
+    sku: product.sku,
+    barcode: product.barcode,
+    name: product.name,
+    isSubsidized: product.is_subsidized,
+    isActive: product.is_active,
+    currentStock: product.current_stock,
+    minStock: product.min_stock,
+    baseUnitSymbol: product.base_unit_symbol ?? "",
+    units: (product.product_units ?? []).map((unit) => ({
+      unitId: unit.unit_id,
+      unitName: unit.unit_name ?? "",
+      unitSymbol: unit.unit_symbol ?? "",
+      factorToBase: unit.factor_to_base,
+      isBase: unit.is_base,
+      sellable: unit.sellable,
+      cashPrice: unit.cash_price,
+    })),
+  };
+}
+
+function mapCustomer(customer: CustomerRow): POSCustomer {
+  return {
+    id: customer.id,
+    name: customer.name,
+    phone: customer.phone,
+    isRegular: customer.is_regular,
+    isActive: customer.is_active,
+    isBlocked: customer.is_blocked,
+    blockReason: customer.block_reason,
+    validTxCount: customer.valid_tx_count,
+    eligibleForCredit: customer.eligible_for_credit,
+    creditBalance: customer.credit_balance,
+    creditLimit: customer.credit_limit,
+  };
 }
 
 type PaymentType = "tunai" | "transfer" | "qris";
@@ -57,10 +141,15 @@ export default function POSPage() {
   const [showCustomerSelect, setShowCustomerSelect] = useState(false);
   const [notification, setNotification] = useState<{ type: "error" | "warning" | "info"; msg: string } | null>(null);
   const [lastTxNumber, setLastTxNumber] = useState("");
-  const [txNumber, setTxNumber] = useState("");
+  const [products, setProducts] = useState<POSProduct[]>([]);
+  const [customers, setCustomers] = useState<POSCustomer[]>([]);
+  const [markupPercent, setMarkupPercent] = useState(0);
+  const [activeSeasonId, setActiveSeasonId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
-
-  const MARKUP_PERCENT = 5;
+  const savingRef = useRef(false);
 
   useEffect(() => {
     if (!showPayment && !showSuccess) {
@@ -68,7 +157,7 @@ export default function POSPage() {
     }
   }, [showPayment, showSuccess]);
 
-  const filteredProducts = mockProducts.filter(
+  const filteredProducts = products.filter(
     (p) =>
       p.isActive &&
       (search === "" ||
@@ -82,7 +171,35 @@ export default function POSPage() {
     setTimeout(() => setNotification(null), 3500);
   }
 
-  function addToCart(product: Product, unit?: ProductUnit) {
+  useEffect(() => {
+    let active = true;
+    async function loadPOSData() {
+      try {
+        const [productResult, customerResult, season] = await Promise.all([
+          fetchProducts({ is_active: true, page_size: 1000 }),
+          fetchCustomers({ page: 1 }),
+          fetchActiveSeason(),
+        ]);
+        if (!active) return;
+        setProducts(productResult.data.map(mapProduct));
+        setCustomers(customerResult.data.map(mapCustomer));
+        setActiveSeasonId(season?.id ?? null);
+        if (USE_SUPABASE) {
+          const markup = await fetchApprovedCreditMarkup().catch(() => 0);
+          if (active) setMarkupPercent(markup);
+        }
+      } catch (error: unknown) {
+        if (!active) return;
+        setLoadError(error instanceof Error ? error.message : "Gagal memuat data kasir.");
+      } finally {
+        if (active) setLoading(false);
+      }
+    }
+    loadPOSData();
+    return () => { active = false; };
+  }, []);
+
+  function addToCart(product: POSProduct, unit?: POSUnit) {
     if (product.isSubsidized) {
       showNotif("error", `${product.name} adalah produk bersubsidi dan tidak dapat dijual.`);
       return;
@@ -92,9 +209,13 @@ export default function POSPage() {
       return;
     }
 
-    const selectedUnit = unit || product.units.find((u) => u.sellable && !u.isBase) || product.units.find((u) => u.isBase)!;
+    const selectedUnit = unit || product.units.find((u) => u.sellable && !u.isBase) || product.units.find((u) => u.isBase && u.sellable);
+    if (!selectedUnit) {
+      showNotif("error", `${product.name} belum memiliki satuan jual.`);
+      return;
+    }
     const price = priceType === "credit"
-      ? Math.round(selectedUnit.cashPrice * (1 + MARKUP_PERCENT / 100))
+      ? Math.round(selectedUnit.cashPrice * (1 + markupPercent / 100))
       : selectedUnit.cashPrice;
 
     const existing = cart.findIndex(
@@ -142,7 +263,7 @@ export default function POSPage() {
       const newQty = item.quantity + delta;
       if (newQty <= 0) return prev.filter((_, i) => i !== index);
       const neededBase = newQty * item.unit.factorToBase;
-      const product = mockProducts.find((p) => p.id === item.productId);
+      const product = products.find((p) => p.id === item.productId);
       if (delta > 0 && product && neededBase > product.currentStock) {
         showNotif("warning", `Stok tidak cukup. Tersedia: ${product.currentStock} ${product.baseUnitSymbol}`);
         return prev;
@@ -171,10 +292,10 @@ export default function POSPage() {
   const subtotal = cart.reduce((s, i) => s + i.lineTotal, 0);
   const cashInputNum = parseFloat(cashInput.replace(/\D/g, "")) || 0;
   const change = cashInputNum - subtotal;
-  const selectedCust = mockCustomers.find((c) => c.id === selectedCustomer);
+  const selectedCust = customers.find((c) => c.id === selectedCustomer);
 
-  function handlePayment() {
-    if (cart.length === 0) return;
+  async function handlePayment() {
+    if (cart.length === 0 || savingRef.current) return;
 
     if (priceType === "credit") {
       if (!selectedCustomer) {
@@ -193,6 +314,10 @@ export default function POSPage() {
         showNotif("error", `Transaksi valid musim ini baru ${selectedCust.validTxCount} dari 20.`);
         return;
       }
+      if (!selectedCust.eligibleForCredit || !activeSeasonId || markupPercent <= 0) {
+        showNotif("error", "Pelanggan belum memenuhi syarat bon atau pengaturan bon belum tersedia.");
+        return;
+      }
       if (selectedCust.creditBalance + subtotal > selectedCust.creditLimit) {
         const remaining = selectedCust.creditLimit - selectedCust.creditBalance;
         showNotif("error", `Melebihi plafon. Sisa ${formatIDR(remaining)}, transaksi ${formatIDR(subtotal)}, kurang ${formatIDR(subtotal - remaining)}.`);
@@ -205,9 +330,35 @@ export default function POSPage() {
       return;
     }
 
-    const txNum = `TRX-20261130-${String(Math.floor(Math.random() * 9000 + 1000))}`;
-    setLastTxNumber(txNum);
-    setShowSuccess(true);
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const result = await finalizeSale({
+        idempotency_key: crypto.randomUUID(),
+        customer_id: selectedCustomer,
+        price_type: priceType,
+        season_id: priceType === "credit" ? activeSeasonId : null,
+        items: cart.map((item) => ({
+          product_id: item.productId,
+          unit_id: item.unit.unitId,
+          quantity: item.quantity,
+          unit_price: item.unit.cashPrice,
+          discount: item.discount,
+        })),
+        payments: priceType === "cash" ? [{
+          method: paymentMethod,
+          amount: paymentMethod === "tunai" ? subtotal : subtotal,
+          change_given: paymentMethod === "tunai" ? Math.max(0, change) : 0,
+        }] : [],
+      });
+      setLastTxNumber(result.number);
+      setShowSuccess(true);
+    } catch (error) {
+      showNotif("error", error instanceof Error ? error.message : "Transaksi gagal disimpan.");
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
   }
 
   const cashSuggestions = [
@@ -217,7 +368,7 @@ export default function POSPage() {
   ].filter((v, i, arr) => arr.indexOf(v) === i && v >= subtotal).slice(0, 3);
 
   function printReceipt() {
-    const selectedCust = mockCustomers.find((c) => c.id === selectedCustomer);
+    const selectedCust = customers.find((c) => c.id === selectedCustomer);
     const storeName = "Toko Pertanian Pak Budi";
     const storeAddr = "Jl. Raya Cianjur No. 15";
     const lines = [
@@ -234,7 +385,7 @@ export default function POSPage() {
       ),
       `<hr/>`,
       priceType === "credit"
-        ? `<b>BON MUSIMAN (+${MARKUP_PERCENT}%)</b>`
+        ? `<b>BON MUSIMAN (+${markupPercent}%)</b>`
         : `<b>TOTAL: ${formatIDR(subtotal)}</b>`,
       paymentMethod === "tunai" && cashInputNum > 0
         ? `Bayar: ${formatIDR(cashInputNum)}<br/>Kembalian: ${formatIDR(Math.max(0, change))}`
@@ -276,6 +427,16 @@ export default function POSPage() {
               }}
             />
           </div>
+
+          {loading && (
+            <p role="status" className="text-sm text-gray-500">Memuat produk dan pelanggan...</p>
+          )}
+          {loadError && (
+            <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+              <span>Data kasir gagal dimuat: {loadError}</span>
+              <Button variant="outline" size="sm" onClick={() => window.location.reload()}>Coba lagi</Button>
+            </div>
+          )}
 
           {/* Notification */}
           {notification && (
@@ -322,7 +483,7 @@ export default function POSPage() {
                         {sellableUnit && (
                           <p className="text-base font-bold text-green-600">
                             {formatIDR(priceType === "credit"
-                              ? Math.round(sellableUnit.cashPrice * 1.05)
+                              ? Math.round(sellableUnit.cashPrice * (1 + markupPercent / 100))
                               : sellableUnit.cashPrice
                             )}
                             <span className="text-xs font-normal text-gray-400 ml-1">/{sellableUnit.unitSymbol}</span>
@@ -397,7 +558,14 @@ export default function POSPage() {
               </button>
               <div className="flex border border-gray-200 rounded-xl overflow-hidden">
                 <button
-                  onClick={() => { setPriceType("cash"); }}
+                  onClick={() => {
+                    setPriceType("cash");
+                    setCart((current) => current.map((item) => ({
+                      ...item,
+                      unitPrice: item.unit.cashPrice,
+                      lineTotal: (item.unit.cashPrice - item.discount) * item.quantity,
+                    })));
+                  }}
                   className={`px-3 py-2 text-xs font-medium transition-colors ${
                     priceType === "cash" ? "bg-green-600 text-white" : "text-gray-500 hover:bg-gray-50"
                   }`}
@@ -412,6 +580,10 @@ export default function POSPage() {
                       return;
                     }
                     setPriceType("credit");
+                    setCart((current) => current.map((item) => {
+                      const unitPrice = Math.round(item.unit.cashPrice * (1 + markupPercent / 100));
+                      return { ...item, unitPrice, lineTotal: (unitPrice - item.discount) * item.quantity };
+                    }));
                   }}
                   className={`px-3 py-2 text-xs font-medium flex items-center gap-1 transition-colors ${
                     priceType === "credit" ? "bg-orange-500 text-white" : "text-gray-500 hover:bg-gray-50"
@@ -428,7 +600,7 @@ export default function POSPage() {
               <div className="mt-2 p-2.5 bg-orange-50 rounded-xl border border-orange-100 text-xs space-y-1">
                 <div className="flex justify-between">
                   <span className="text-gray-500">Markup bon</span>
-                  <span className="font-semibold text-orange-600">{MARKUP_PERCENT}%</span>
+                  <span className="font-semibold text-orange-600">{markupPercent}%</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-500">Sisa plafon</span>
@@ -499,8 +671,8 @@ export default function POSPage() {
                 </div>
                 {priceType === "credit" && (
                   <div className="flex justify-between text-sm text-orange-600">
-                    <span>Markup bon ({MARKUP_PERCENT}%)</span>
-                    <span>+{formatIDR(subtotal * (MARKUP_PERCENT / (100 + MARKUP_PERCENT)))}</span>
+                    <span>Markup bon ({markupPercent}%)</span>
+                    <span>+{formatIDR(subtotal * (markupPercent / (100 + markupPercent)))}</span>
                   </div>
                 )}
               </div>
@@ -567,9 +739,9 @@ export default function POSPage() {
                 className="w-full h-12 text-base font-bold"
                 variant={priceType === "credit" ? "warning" : "default"}
                 onClick={handlePayment}
-                disabled={cart.length === 0}
+                disabled={cart.length === 0 || saving || loading || !!loadError}
               >
-                {priceType === "credit" ? (
+                {saving ? "Menyimpan transaksi..." : priceType === "credit" ? (
                   <><Star className="w-5 h-5" />Simpan Bon</>
                 ) : (
                   <><CheckCircle className="w-5 h-5" />Bayar {formatIDR(subtotal)}</>
@@ -605,7 +777,7 @@ export default function POSPage() {
                     <p className="text-xs text-gray-400">Tanpa akun</p>
                   </div>
                 </button>
-                {mockCustomers.filter((c) => c.isActive).map((cust) => (
+                {customers.filter((c) => c.isActive).map((cust) => (
                   <button
                     key={cust.id}
                     onClick={() => { setSelectedCustomer(cust.id); setShowCustomerSelect(false); }}

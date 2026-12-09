@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { currentUser, mockDashboardKPI } from "@/data/mockData";
 import { ROLE_LABELS } from "@/lib/utils";
+import { logout } from "@/lib/api";
 
 interface NavItem {
   label: string;
@@ -105,13 +106,25 @@ const navItems: NavItem[] = [
 interface SidebarProps {
   collapsed?: boolean;
   onToggle?: () => void;
+  user?: Record<string, unknown> | null;
 }
 
-export function Sidebar({ collapsed = false, onToggle }: SidebarProps) {
+export function Sidebar({ collapsed = false, onToggle, user }: SidebarProps) {
   const pathname = usePathname();
 
+  const displayName =
+    (user?.name as string) ||
+    (user?.full_name as string) ||
+    currentUser.name;
+  const displayRole = ((user?.role as string) || currentUser.role) as keyof typeof ROLE_LABELS;
+
+  async function handleLogout() {
+    await logout();
+    window.location.assign("/login");
+  }
+
   const filteredItems = navItems.filter(
-    (item) => !item.roles || item.roles.includes(currentUser.role)
+    (item) => !item.roles || item.roles.includes(displayRole)
   );
 
   return (
@@ -132,7 +145,7 @@ export function Sidebar({ collapsed = false, onToggle }: SidebarProps) {
           </div>
           {!collapsed && (
             <div className="animate-fade-in">
-              <p className="font-bold text-white text-base leading-tight">AgroPOS</p>
+              <p className="font-bold text-white text-base leading-tight">Tani_Kun</p>
               <p className="text-xs text-gray-400 leading-tight">Toko Pertanian</p>
             </div>
           )}
@@ -232,21 +245,25 @@ export function Sidebar({ collapsed = false, onToggle }: SidebarProps) {
         {collapsed ? (
           <div className="w-9 h-9 bg-gradient-to-br from-green-400 to-emerald-500 rounded-xl flex items-center justify-center cursor-pointer hover:scale-105 transition-transform">
             <span className="text-white font-bold text-sm">
-              {currentUser.name.charAt(0)}
+              {displayName.charAt(0)}
             </span>
           </div>
         ) : (
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 bg-gradient-to-br from-green-400 to-emerald-500 rounded-xl flex items-center justify-center flex-shrink-0">
               <span className="text-white font-bold text-sm">
-                {currentUser.name.charAt(0)}
+                {displayName.charAt(0)}
               </span>
             </div>
             <div className="flex-1 min-w-0">
-              <p className="text-sm font-semibold text-white truncate">{currentUser.name}</p>
-              <p className="text-xs text-gray-400">{ROLE_LABELS[currentUser.role]}</p>
+              <p className="text-sm font-semibold text-white truncate">{displayName}</p>
+              <p className="text-xs text-gray-400">{ROLE_LABELS[displayRole] || displayRole}</p>
             </div>
-            <button className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors">
+            <button
+              onClick={handleLogout}
+              title="Keluar"
+              className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-colors"
+            >
               <LogOut className="w-4 h-4" />
             </button>
           </div>

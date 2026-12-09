@@ -1,21 +1,62 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
-import { mockProducts, mockSuppliers, mockPurchases } from "@/data/mockData";
 import { formatIDR, formatDate } from "@/lib/utils";
-import { postPurchase } from "@/lib/api";
-import type { Purchase, PurchaseItem, Supplier } from "@/types";
+import { createPurchase, fetchProducts, fetchPurchases, fetchSuppliers, postPurchase, type Product as ApiProduct, type PurchaseRow, type SupplierRow } from "@/lib/api";
+import type { Product, Purchase, PurchaseItem, Supplier } from "@/types";
 import {
   Plus, Search, Eye, CheckCircle, Download, FileText,
   Store, ChevronRight, X, Trash2, AlertCircle, Info,
   ArrowLeft, ArrowRight, Truck, Package, ReceiptText,
   ShoppingBag, AlertTriangle, Printer, RotateCcw,
 } from "lucide-react";
+
+function mapProduct(row: ApiProduct): Product {
+  return {
+    id: row.id, sku: row.sku, barcode: row.barcode ?? undefined, name: row.name,
+    categoryId: row.category_id, categoryName: row.category_name ?? "",
+    type: row.type as Product["type"], isSubsidized: row.is_subsidized, isActive: row.is_active,
+    baseUnitId: row.base_unit_id, baseUnitName: row.base_unit_name ?? "",
+    baseUnitSymbol: row.base_unit_symbol ?? "",
+    units: (row.product_units ?? []).map((unit) => ({
+      unitId: unit.unit_id, unitName: unit.unit_name ?? "", unitSymbol: unit.unit_symbol ?? "",
+      factorToBase: unit.factor_to_base, isBase: unit.is_base, sellable: unit.sellable,
+      purchasable: unit.purchasable, cashPrice: unit.cash_price,
+    })),
+    avgCost: row.avg_cost, initialCost: row.avg_cost, minStock: row.min_stock,
+    currentStock: row.current_stock, stockValue: row.stock_value, trackBatch: row.track_batch ?? false,
+    createdAt: "", updatedAt: "",
+  };
+}
+
+function mapSupplier(row: SupplierRow): Supplier {
+  return {
+    id: row.id, name: row.name, phone: row.phone ?? undefined,
+    address: row.address ?? undefined, notes: row.notes ?? undefined,
+    isActive: row.is_active, totalPurchases: 0, createdAt: row.created_at,
+  };
+}
+
+function mapPurchase(row: PurchaseRow): Purchase {
+  return {
+    id: row.id, number: row.number, supplierId: row.supplier_id,
+    supplierName: row.supplier_name ?? "", status: row.status as Purchase["status"],
+    items: (row.purchase_items ?? []).map((item): PurchaseItem => ({
+      id: item.id, productId: item.product_id, productName: item.product_name ?? "Produk",
+      quantity: item.quantity, unitId: item.unit_id, unitName: item.unit_name ?? "",
+      unitPrice: item.unit_price, discount: item.discount, lineTotal: item.line_total,
+    })),
+    subtotal: row.subtotal, discount: 0, additionalCost: row.additional_cost,
+    total: row.total, invoiceNumber: row.invoice_number ?? undefined,
+    invoiceDate: row.invoice_date ?? undefined, notes: row.notes ?? undefined,
+    createdBy: row.created_by ?? "", postedAt: row.posted_at ?? undefined, createdAt: row.created_at,
+  };
+}
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -71,12 +112,6 @@ function calcItemTotal(item: DraftItem): number {
   const price = parseFloat(item.unitPrice) || 0;
   const disc = parseFloat(item.discount) || 0;
   return Math.max(0, (price - disc) * qty);
-}
-
-function generatePurchaseNumber(): string {
-  const now = new Date();
-  const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`;
-  return `PBL-${dateStr}-${String(Math.floor(Math.random() * 9000) + 1000)}`;
 }
 
 // ─── Step 1: Supplier ─────────────────────────────────────────────────────────
@@ -225,11 +260,13 @@ function StepSupplier({
 function StepItems({
   draft,
   setDraft,
+  products,
   onBack,
   onNext,
 }: {
   draft: DraftPurchase;
   setDraft: React.Dispatch<React.SetStateAction<DraftPurchase>>;
+  products: Product[];
   onBack: () => void;
   onNext: () => void;
 }) {
@@ -237,7 +274,7 @@ function StepItems({
   const [showProductPicker, setShowProductPicker] = useState<string | null>(null); // item id
   const [errors, setErrors] = useState<Record<string, string>>({});
 
-  const purchasableProducts = mockProducts.filter(
+  const purchasableProducts = products.filter(
     (p) => !p.isSubsidized && p.isActive
   );
 
@@ -264,7 +301,7 @@ function StepItems({
   }
 
   function pickProduct(itemId: string, productId: string) {
-    const product = mockProducts.find((p) => p.id === productId);
+    const product = products.find((p) => p.id === productId);
     if (!product) return;
     // Default to first purchasable unit
     const unit =
@@ -450,7 +487,7 @@ function StepItems({
                     <select
                       value={item.unitId}
                       onChange={(e) => {
-                        const product = mockProducts.find((p) => p.id === item.productId);
+                        const product = products.find((p) => p.id === item.productId);
                         const unit = product?.units.find((u) => u.unitId === e.target.value);
                         if (unit) {
                           updateItem(item.id, {
@@ -463,7 +500,7 @@ function StepItems({
                       }}
                       className="w-full h-10 rounded-xl border border-gray-200 px-2 text-sm focus:outline-none focus:ring-2 focus:ring-green-500 bg-white"
                     >
-                      {mockProducts
+                      {products
                         .find((p) => p.id === item.productId)
                         ?.units.filter((u) => u.purchasable)
                         .map((u) => (
@@ -597,12 +634,14 @@ function StepItems({
 function StepSummary({
   draft,
   suppliers,
+  products,
   onBack,
   onConfirm,
   saving,
 }: {
   draft: DraftPurchase;
   suppliers: Supplier[];
+  products: Product[];
   onBack: () => void;
   onConfirm: (postNow: boolean) => void;
   saving: boolean;
@@ -701,7 +740,7 @@ function StepSummary({
           </p>
           <div className="space-y-2">
             {draft.items.map((item) => {
-              const product = mockProducts.find((p) => p.id === item.productId);
+              const product = products.find((p) => p.id === item.productId);
               const qty = parseFloat(item.quantity) || 0;
               const baseQty = qty * item.factorToBase;
               const newStock = (product?.currentStock || 0) + baseQty;
@@ -831,10 +870,12 @@ type PostModalPhase = "confirm" | "success" | "error";
 
 function PostModal({
   purchase,
+  products,
   onClose,
   onPosted,
 }: {
   purchase: Purchase;
+  products: Product[];
   onClose: () => void;
   onPosted: (purchaseId: string) => void;
 }) {
@@ -895,7 +936,6 @@ function PostModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto min-h-0">
-
           {/* ── Confirm phase ── */}
           {phase === "confirm" && (
             <div className="p-6 space-y-5">
@@ -969,7 +1009,7 @@ function PostModal({
                 </p>
                 <div className="space-y-2">
                   {purchase.items.map((item) => {
-                    const product = mockProducts.find((p) => p.id === item.productId);
+                    const product = products.find((p) => p.id === item.productId);
                     // Determine how many base units this item adds
                     const unit = product?.units.find((u) => u.unitId === item.unitId);
                     const factor = unit?.factorToBase ?? 1;
@@ -1102,14 +1142,19 @@ function PostModal({
 function PurchaseModal({
   onClose,
   onSaved,
+  products,
+  suppliers,
 }: {
   onClose: () => void;
   onSaved: (purchase: Purchase, posted: boolean) => void;
+  products: Product[];
+  suppliers: Supplier[];
 }) {
   const [step, setStep] = useState<ModalStep>("supplier");
   const [saving, setSaving] = useState(false);
   const [savedPurchase, setSavedPurchase] = useState<Purchase | null>(null);
   const [wasPosted, setWasPosted] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   const [draft, setDraft] = useState<DraftPurchase>({
     supplierId: "",
@@ -1129,49 +1174,63 @@ function PurchaseModal({
 
   async function handleConfirm(postNow: boolean) {
     setSaving(true);
-    await new Promise((r) => setTimeout(r, 900)); // simulate save
-
-    const subtotal = draft.items.reduce((s, i) => s + calcItemTotal(i), 0);
-    const additionalCost = parseFloat(draft.additionalCost) || 0;
-    const grandTotal = subtotal + additionalCost;
-    const number = generatePurchaseNumber();
-    const now = new Date().toISOString();
-
-    const purchase: Purchase = {
-      id: `pur-${Date.now()}`,
-      number,
-      supplierId: draft.supplierId,
-      supplierName: mockSuppliers.find((s) => s.id === draft.supplierId)?.name || "",
-      status: postNow ? "posted" : "draft",
-      items: draft.items.map((i, idx) => ({
-        id: `pi-${idx}`,
-        productId: i.productId,
-        productName: i.productName,
-        quantity: parseFloat(i.quantity),
-        unitId: i.unitId,
-        unitName: i.unitName,
-        unitPrice: parseFloat(i.unitPrice),
-        discount: parseFloat(i.discount) || 0,
-        lineTotal: calcItemTotal(i),
-      })),
-      subtotal,
-      discount: 0,
-      additionalCost,
-      total: grandTotal,
-      invoiceNumber: draft.invoiceNumber || undefined,
-      invoiceDate: draft.invoiceDate || undefined,
-      notes: draft.notes || undefined,
-      createdBy: "Pak Budi Santoso",
-      postedBy: postNow ? "Pak Budi Santoso" : undefined,
-      postedAt: postNow ? now : undefined,
-      createdAt: now,
-    };
-
-    setSavedPurchase(purchase);
-    setWasPosted(postNow);
-    onSaved(purchase, postNow);
-    setSaving(false);
-    setStep("success");
+    setSaveError("");
+    try {
+      const subtotal = draft.items.reduce((s, i) => s + calcItemTotal(i), 0);
+      const additionalCost = parseFloat(draft.additionalCost) || 0;
+      const result = await createPurchase({
+        supplier_id: draft.supplierId,
+        invoice_number: draft.invoiceNumber || undefined,
+        invoice_date: draft.invoiceDate || undefined,
+        notes: draft.notes || undefined,
+        additional_cost: additionalCost,
+        items: draft.items.map((item) => ({
+          product_id: item.productId,
+          unit_id: item.unitId,
+          quantity: parseFloat(item.quantity),
+          unit_price: parseFloat(item.unitPrice),
+          discount: parseFloat(item.discount) || 0,
+        })),
+      });
+      if (postNow) await postPurchase(result.id);
+      const now = new Date().toISOString();
+      const purchase: Purchase = {
+        id: result.id,
+        number: result.number,
+        supplierId: draft.supplierId,
+        supplierName: suppliers.find((supplier) => supplier.id === draft.supplierId)?.name ?? "",
+        status: postNow ? "posted" : "draft",
+        items: draft.items.map((item, index) => ({
+          id: `${result.id}-${index}`,
+          productId: item.productId,
+          productName: item.productName,
+          quantity: parseFloat(item.quantity),
+          unitId: item.unitId,
+          unitName: item.unitName,
+          unitPrice: parseFloat(item.unitPrice),
+          discount: parseFloat(item.discount) || 0,
+          lineTotal: calcItemTotal(item),
+        })),
+        subtotal,
+        discount: 0,
+        additionalCost,
+        total: result.total,
+        invoiceNumber: draft.invoiceNumber || undefined,
+        invoiceDate: draft.invoiceDate || undefined,
+        notes: draft.notes || undefined,
+        createdBy: "",
+        postedAt: postNow ? now : undefined,
+        createdAt: now,
+      };
+      setSavedPurchase(purchase);
+      setWasPosted(postNow);
+      onSaved(purchase, postNow);
+      setStep("success");
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Pembelian gagal disimpan.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   function resetAndClose() {
@@ -1252,11 +1311,12 @@ function PurchaseModal({
 
         {/* Step content */}
         <div className="flex-1 overflow-y-auto min-h-0">
+          {saveError && <p role="alert" className="m-4 text-sm text-red-600">{saveError}</p>}
           {step === "supplier" && (
             <StepSupplier
               draft={draft}
               setDraft={setDraft}
-              suppliers={mockSuppliers}
+              suppliers={suppliers}
               onNext={() => setStep("items")}
               onClose={resetAndClose}
             />
@@ -1265,6 +1325,7 @@ function PurchaseModal({
             <StepItems
               draft={draft}
               setDraft={setDraft}
+              products={products}
               onBack={() => setStep("supplier")}
               onNext={() => setStep("summary")}
             />
@@ -1272,7 +1333,8 @@ function PurchaseModal({
           {step === "summary" && (
             <StepSummary
               draft={draft}
-              suppliers={mockSuppliers}
+              suppliers={suppliers}
+              products={products}
               onBack={() => setStep("items")}
               onConfirm={handleConfirm}
               saving={saving}
@@ -1312,8 +1374,31 @@ export default function PurchasesPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [showModal, setShowModal] = useState(false);
 
-  // All purchases kept in state so posting updates the list in-place
-  const [allPurchases, setAllPurchases] = useState<Purchase[]>(() => [...mockPurchases]);
+  const [allPurchases, setAllPurchases] = useState<Purchase[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      fetchPurchases({ page: 1 }),
+      fetchProducts({ is_active: true, page_size: 1000 }),
+      fetchSuppliers(),
+    ])
+      .then(([purchaseResult, productResult, supplierRows]) => {
+        if (!active) return;
+        setAllPurchases(purchaseResult.data.map(mapPurchase));
+        setProducts(productResult.data.map(mapProduct));
+        setSuppliers(supplierRows.map(mapSupplier));
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "Gagal memuat pembelian.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   // PostModal state
   const [postTarget, setPostTarget] = useState<Purchase | null>(null);
@@ -1340,9 +1425,6 @@ export default function PurchasesPage() {
     return matchSearch && matchStatus;
   });
 
-  // Track IDs that were added during this session (not part of initial mock data)
-  const mockIds = new Set(mockPurchases.map((p) => p.id));
-
   const totalPosted = allPurchases
     .filter((p) => p.status === "posted")
     .reduce((s, p) => s + p.total, 0);
@@ -1363,6 +1445,8 @@ export default function PurchasesPage() {
       }
     >
       <div className="space-y-5">
+        {loading && <p role="status" className="text-sm text-gray-500">Memuat pembelian...</p>}
+        {loadError && <p role="alert" className="text-sm text-red-600">Pembelian gagal dimuat: {loadError}</p>}
         {/* Stats */}
         <div className="grid grid-cols-3 gap-4">
           <div className="bg-blue-50 rounded-2xl p-4 flex items-center gap-4">
@@ -1388,7 +1472,7 @@ export default function PurchasesPage() {
               <Store className="w-6 h-6 text-purple-600" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-gray-900">{mockSuppliers.length}</p>
+              <p className="text-2xl font-bold text-gray-900">{suppliers.length}</p>
               <p className="text-sm text-gray-500">Supplier Aktif</p>
             </div>
           </div>
@@ -1400,7 +1484,7 @@ export default function PurchasesPage() {
             <h3 className="font-semibold text-gray-900">Supplier</h3>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {mockSuppliers.map((sup) => (
+            {suppliers.map((sup) => (
               <div
                 key={sup.id}
                 className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl hover:bg-gray-100 cursor-pointer transition-colors"
@@ -1410,7 +1494,7 @@ export default function PurchasesPage() {
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-gray-800 truncate">{sup.name}</p>
-                  <p className="text-xs text-gray-400">{formatIDR(sup.totalPurchases)}</p>
+              <p className="text-xs text-gray-400">{sup.phone || sup.address || "Supplier aktif"}</p>
                 </div>
               </div>
             ))}
@@ -1474,21 +1558,14 @@ export default function PurchasesPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-50">
-                  {filtered.map((purchase) => {
-                    const isNew = !mockIds.has(purchase.id);
-                    return (
+                  {filtered.map((purchase) => (
                       <tr
                         key={purchase.id}
-                        className={`hover:bg-gray-50 transition-colors group ${isNew ? "bg-green-50/40" : ""}`}
+                        className="hover:bg-gray-50 transition-colors group"
                       >
                         <td className="px-5 py-4">
                           <div className="flex items-center gap-2">
                             <p className="font-mono font-semibold text-gray-900 text-xs">{purchase.number}</p>
-                            {isNew && (
-                              <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-medium">
-                                Baru
-                              </span>
-                            )}
                           </div>
                         </td>
                         <td className="px-5 py-4">
@@ -1546,8 +1623,7 @@ export default function PurchasesPage() {
                           </div>
                         </td>
                       </tr>
-                    );
-                  })}
+                  ))}
                 </tbody>
               </table>
               <div className="p-4 border-t border-gray-100 text-sm text-gray-400">
@@ -1563,6 +1639,8 @@ export default function PurchasesPage() {
         <PurchaseModal
           onClose={() => setShowModal(false)}
           onSaved={handleSaved}
+          products={products}
+          suppliers={suppliers}
         />
       )}
 
@@ -1570,6 +1648,7 @@ export default function PurchasesPage() {
       {postTarget && (
         <PostModal
           purchase={postTarget}
+          products={products}
           onClose={() => setPostTarget(null)}
           onPosted={(id) => {
             handlePosted(id);

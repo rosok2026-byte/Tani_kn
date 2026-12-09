@@ -34,19 +34,33 @@ export async function middleware(request: NextRequest) {
   });
 
   // Refresh session
-  const { data: { user } } = await supabase.auth.getUser();
+  let user = null;
+  try {
+    const { data } = await supabase.auth.getUser();
+    user = data.user;
+  } catch {
+    user = null;
+  }
 
   const { pathname } = request.nextUrl;
   const isPublic = PUBLIC_PATHS.some((p) => pathname.startsWith(p));
 
+  const redirectWithCookies = (target: string) => {
+    const redirectResponse = NextResponse.redirect(new URL(target, request.url));
+    response.cookies.getAll().forEach((cookie) => {
+      redirectResponse.cookies.set(cookie);
+    });
+    return redirectResponse;
+  };
+
   // Belum login → redirect ke /login
   if (!user && !isPublic) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    return redirectWithCookies("/login");
   }
 
   // Sudah login tapi ke /login → redirect ke /dashboard
   if (user && pathname === "/login") {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+    return redirectWithCookies("/dashboard");
   }
 
   return response;

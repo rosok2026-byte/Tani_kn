@@ -295,7 +295,7 @@ app.post('/api/inventory/adjust', authMiddleware, async (req, res) => {
   if (!['owner', 'admin', 'gudang'].includes(req.user.role))
     return res.status(403).json({ error: 'Tidak diizinkan' });
 
-  const { product_id, delta, reason } = req.body;
+  const { product_id, delta, reason, movement_type } = req.body;
   if (!product_id || delta === undefined || !reason)
     return res.status(400).json({ error: 'product_id, delta, dan reason wajib diisi' });
 
@@ -326,7 +326,11 @@ app.post('/api/inventory/adjust', authMiddleware, async (req, res) => {
     [newStock, product_id]
   );
 
-  const movType = parseFloat(delta) > 0 ? 'adjustment_in' : 'adjustment_out';
+  const movType = movement_type || (parseFloat(delta) > 0 ? 'adjustment_in' : 'adjustment_out');
+  if (!['adjustment_in', 'adjustment_out', 'opening_balance'].includes(movType))
+    return res.status(400).json({ error: 'Jenis mutasi tidak valid' });
+  if ((parseFloat(delta) > 0 && movType === 'adjustment_out') || (parseFloat(delta) < 0 && movType !== 'adjustment_out'))
+    return res.status(400).json({ error: 'Jenis mutasi tidak sesuai dengan perubahan stok' });
   await db.query(`
     INSERT INTO inventory_movements
       (product_id, movement_type, base_qty_delta, unit_cost, ref_type, reason, created_by)
@@ -733,16 +737,28 @@ app.get('/api/customers', authMiddleware, async (req, res) => {
 });
 
 app.post('/api/customers', authMiddleware, async (req, res) => {
-  const { name, phone, address, type, notes } = req.body;
+  const { name, phone, address, type, notes, is_regular } = req.body;
   if (!name) return res.status(400).json({ error: 'Nama pelanggan wajib diisi' });
 
   const db = await getDb();
   const id = randomUUID();
   await db.query(
-    'INSERT INTO customers (id, name, phone, address, type, notes) VALUES ($1,$2,$3,$4,$5,$6)',
-    [id, name, phone || null, address || null, type || 'eceran', notes || null]
+    'INSERT INTO customers (id, name, phone, address, type, notes, is_regular) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+    [id, name, phone || null, address || null, type || 'eceran', notes || null, Boolean(is_regular)]
   );
   res.status(201).json({ id, message: 'Pelanggan berhasil ditambahkan' });
+});
+
+app.patch('/api/customers/:id', authMiddleware, async (req, res) => {
+  const { name, phone, address, notes, is_regular } = req.body;
+  if (!name?.trim()) return res.status(400).json({ error: 'Nama pelanggan wajib diisi' });
+  const db = await getDb();
+  const result = await db.query(
+    'UPDATE customers SET name=$1, phone=$2, address=$3, notes=$4, is_regular=$5, updated_at=now() WHERE id=$6 AND is_active=true',
+    [name.trim(), phone || null, address || null, notes || null, Boolean(is_regular), req.params.id]
+  );
+  if (!result.rowCount) return res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+  res.json({ success: true });
 });
 
 // ─── EXPENSES ────────────────────────────────────────────────
@@ -790,6 +806,20 @@ app.post('/api/expenses', authMiddleware, async (req, res) => {
 
   await logAudit(db, req.user, 'create', 'expense', id, null, { amount, description });
   res.status(201).json({ id, message: 'Pengeluaran berhasil dicatat' });
+});
+
+app.post('/api/expenses/:id/void', authMiddleware, async (req, res) => {
+  const { reason } = req.body;
+  if (!reason?.trim()) return res.status(400).json({ error: 'Alasan pembatalan wajib diisi' });
+  const db = await getDb();
+  const result = await db.query(
+    `UPDATE expenses SET status = 'voided', voided_by = $1, voided_at = now(), void_reason = $2
+     WHERE id = $3 AND status = 'active' RETURNING id`,
+    [req.user.id, reason.trim(), req.params.id]
+  );
+  if (!result.rows[0]) return res.status(404).json({ error: 'Pengeluaran aktif tidak ditemukan' });
+  await logAudit(db, req.user, 'void', 'expense', req.params.id, { status: 'active' }, { status: 'voided' }, reason.trim());
+  res.json({ success: true });
 });
 
 // ─── SUPPLIERS ───────────────────────────────────────────────

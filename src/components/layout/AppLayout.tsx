@@ -15,7 +15,7 @@ interface AppLayoutProps {
 }
 
 export function AppLayout({ children, title, subtitle, headerActions }: AppLayoutProps) {
-  const { ready } = useAuth();
+  const { ready, user } = useAuth();
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
 
@@ -27,7 +27,7 @@ export function AppLayout({ children, title, subtitle, headerActions }: AppLayou
           <div className="w-16 h-16 bg-gradient-to-br from-green-400 to-emerald-600 rounded-2xl flex items-center justify-center mx-auto mb-4 shadow-glow animate-pulse">
             <Sprout className="w-8 h-8 text-white" />
           </div>
-          <p className="text-gray-400 text-sm">Memuat AgroPOS...</p>
+          <p className="text-gray-400 text-sm">Memuat Tani_Kun...</p>
         </div>
       </div>
     );
@@ -51,6 +51,7 @@ export function AppLayout({ children, title, subtitle, headerActions }: AppLayou
         <Sidebar
           collapsed={sidebarCollapsed}
           onToggle={() => setSidebarCollapsed(!sidebarCollapsed)}
+          user={user}
         />
       </div>
 
@@ -66,12 +67,13 @@ export function AppLayout({ children, title, subtitle, headerActions }: AppLayou
           subtitle={subtitle}
           onMenuClick={() => setMobileSidebarOpen(true)}
           actions={headerActions}
+          user={user}
         />
         <main className="flex-1 p-6">
           {children}
         </main>
         <footer className="text-center py-4 text-xs text-gray-400 border-t border-gray-100">
-          AgroPOS v2.0 · Toko Pertanian · Asia/Jakarta
+          Tani_Kun v2.0 · Toko Pertanian · Asia/Jakarta
         </footer>
       </div>
     </div>

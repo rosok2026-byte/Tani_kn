@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "AgroPOS - Kasir Toko Pertanian",
+  title: "Tani_Kun - Kasir Toko Pertanian",
   description: "Sistem Kasir dan Manajemen Toko Pertanian",
 };
 

@@ -6,9 +6,9 @@ import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { mockCustomers } from "@/data/mockData";
 import { formatIDR } from "@/lib/utils";
 import type { Customer, CustomerType } from "@/types";
+import { createCustomer, fetchCustomers, type CustomerRow } from "@/lib/api";
 import {
   Plus, Search, User, Phone, MapPin, Star, Shield, ShieldOff,
   Eye, Edit, MoreHorizontal, TrendingUp, Wallet, Users,
@@ -27,13 +27,20 @@ function EditCustomerForm({ customer, onSave, onCancel }: {
   const [notes, setNotes] = useState(customer.notes || "");
   const [isRegular, setIsRegular] = useState(customer.isRegular);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
 
   async function handleSave() {
     if (!name.trim()) return;
     setSaving(true);
-    await new Promise(r => setTimeout(r, 500));
-    onSave({ ...customer, name: name.trim(), phone: phone || undefined, address: address || undefined, notes: notes || undefined, isRegular });
-    setSaving(false);
+    try {
+      const { updateCustomer } = await import("@/lib/api");
+      await updateCustomer(customer.id, { name: name.trim(), phone, address, notes, is_regular: isRegular });
+      onSave({ ...customer, name: name.trim(), phone: phone || undefined, address: address || undefined, notes: notes || undefined, isRegular });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Pelanggan gagal diperbarui.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -67,6 +74,7 @@ function EditCustomerForm({ customer, onSave, onCancel }: {
           <CheckCircle className="w-4 h-4" /> Simpan
         </Button>
       </div>
+      {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
     </div>
   );
 }
@@ -156,14 +164,17 @@ function AddCustomerModal({ open, onClose, onSuccess }: AddCustomerModalProps) {
     }
   }
 
-  function handleSubmit() {
+  async function handleSubmit() {
     if (!validate()) return;
     setLoading(true);
-
-    // Simulate async save (200 ms)
-    setTimeout(() => {
+    try {
+      const { id } = await createCustomer({
+        name: form.name.trim(), phone: form.phone.trim() || undefined,
+        address: form.address.trim() || undefined, type: form.type, notes: form.notes.trim() || undefined,
+        is_regular: form.isRegular,
+      });
       const newCustomer: Customer = {
-        id: `cust-${Date.now()}`,
+        id,
         name: form.name.trim(),
         phone: form.phone.trim() || undefined,
         address: form.address.trim() || undefined,
@@ -175,14 +186,17 @@ function AddCustomerModal({ open, onClose, onSuccess }: AddCustomerModalProps) {
         totalPurchases: 0,
         validTxCount: 0,
         creditBalance: 0,
-        creditLimit: form.isRegular ? 3000000 : 0,
+        creditLimit: 0,
         createdAt: new Date().toISOString(),
       };
       setSaved(newCustomer);
       setStep("success");
-      setLoading(false);
       onSuccess(newCustomer);
-    }, 200);
+    } catch (e) {
+      setErrors((prev) => ({ ...prev, name: e instanceof Error ? e.message : "Pelanggan gagal disimpan." }));
+    } finally {
+      setLoading(false);
+    }
   }
 
   if (!open) return null;
@@ -477,7 +491,9 @@ function AddCustomerModal({ open, onClose, onSuccess }: AddCustomerModalProps) {
 // ─── Customers Page ────────────────────────────────────────────────────────────
 
 export default function CustomersPage() {
-  const [customers, setCustomers] = useState<Customer[]>(mockCustomers);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [newIds, setNewIds] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "regular" | "blocked" | "credit">("all");
@@ -487,6 +503,24 @@ export default function CustomersPage() {
   const [unblokCustomer, setUnblokCustomer] = useState<Customer | null>(null);
   const [unblokReason, setUnblokReason] = useState("");
   const [unblokError, setUnblokError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetchCustomers().then(({ data }) => {
+      if (!active) return;
+      setCustomers(data.map((c: CustomerRow): Customer => ({
+        id: c.id, name: c.name, phone: c.phone ?? undefined, address: c.address ?? undefined,
+        type: c.type as CustomerType, notes: c.notes ?? undefined, isRegular: c.is_regular, isActive: c.is_active,
+        isBlocked: c.is_blocked, blockReason: c.block_reason ?? undefined,
+        totalPurchases: 0, validTxCount: c.valid_tx_count, creditBalance: c.credit_balance,
+        creditLimit: c.credit_limit, createdAt: c.created_at,
+      })));
+      setLoadError("");
+    }).catch((e) => {
+      if (active) setLoadError(e instanceof Error ? e.message : "Data pelanggan gagal dimuat.");
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
   const filtered = customers.filter((c) => {
     const matchSearch =
@@ -529,6 +563,8 @@ export default function CustomersPage() {
         }
       >
         <div className="space-y-5">
+          {loading && <p className="text-sm text-gray-500">Memuat data pelanggan…</p>}
+          {loadError && <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{loadError}</p>}
           {/* Stats */}
           <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
             <div className="bg-white rounded-2xl border border-gray-100 shadow-card p-4 flex items-center gap-4">

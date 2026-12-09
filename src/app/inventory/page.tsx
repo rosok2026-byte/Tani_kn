@@ -1,20 +1,51 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
-import { mockProducts, mockMovements } from "@/data/mockData";
 import { formatIDR, formatDateTime, getStockStatus } from "@/lib/utils";
 import type { Product, InventoryMovement } from "@/types";
+import { adjustStock, fetchInventory, fetchMovements, type InventoryRow, type MovementRow } from "@/lib/api";
 import {
   Search, Package, AlertTriangle, ArrowUp, ArrowDown, Plus,
   Download, Boxes, Eye, ChevronRight, X, CheckCircle,
   Info, AlertCircle, ArrowUpCircle, ArrowDownCircle, RotateCcw,
   ClipboardList,
 } from "lucide-react";
+
+function mapInventoryRow(row: InventoryRow): Product {
+  return {
+    id: row.product_id, sku: row.sku, name: row.name,
+    categoryId: "", categoryName: row.category_name,
+    type: row.type as Product["type"], isSubsidized: false, isActive: row.is_active,
+    baseUnitId: "", baseUnitName: row.base_unit_name, baseUnitSymbol: row.base_unit_symbol,
+    units: [], avgCost: row.avg_cost, initialCost: row.avg_cost,
+    minStock: row.min_stock, currentStock: row.on_hand, stockValue: row.stock_value,
+    trackBatch: false, createdAt: "", updatedAt: "",
+  };
+}
+
+function mapMovementRows(rows: MovementRow[], products: Product[]): InventoryMovement[] {
+  const stockByProduct = new Map(products.map((product) => [product.id, product.currentStock]));
+  const newerDeltaByProduct = new Map<string, number>();
+  return rows.map((row) => {
+    const newerDelta = newerDeltaByProduct.get(row.product_id) ?? 0;
+    const runningBalance = (stockByProduct.get(row.product_id) ?? 0) - newerDelta;
+    newerDeltaByProduct.set(row.product_id, newerDelta + row.base_qty_delta);
+    return {
+      id: row.id, productId: row.product_id, productName: row.product_name,
+      productSku: row.product_sku,
+      movementType: row.movement_type as InventoryMovement["movementType"],
+      baseQtyDelta: row.base_qty_delta, unitCost: row.unit_cost,
+      refType: row.ref_type ?? "", refId: row.ref_id ?? undefined,
+      reason: row.reason ?? undefined, createdBy: row.created_by ?? "",
+      createdAt: row.created_at, runningBalance,
+    };
+  });
+}
 
 // ─── Export CSV helper ─────────────────────────────────────────────────────────
 
@@ -199,6 +230,8 @@ function AdjustmentModal({
   });
   const [step, setStep] = useState<"form" | "confirm" | "success">("form");
   const [errors, setErrors] = useState<Partial<Record<keyof AdjustmentForm, string>>>({});
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   if (!product) return null;
 
@@ -222,9 +255,17 @@ function AdjustmentModal({
     if (validate()) setStep("confirm");
   }
 
-  function handleConfirm() {
-    onSubmit(form);
-    setStep("success");
+  async function handleConfirm() {
+    setSaving(true);
+    setSaveError("");
+    try {
+      await onSubmit(form);
+      setStep("success");
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Penyesuaian stok gagal disimpan.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   const typeConfig = {
@@ -448,6 +489,7 @@ function AdjustmentModal({
         {/* Step: Confirm */}
         {step === "confirm" && (
           <div className="p-6 space-y-4">
+            {saveError && <p role="alert" className="text-sm text-red-600">{saveError}</p>}
             <div className={`rounded-2xl p-5 border ${cfg.border} ${cfg.bg}`}>
               <div className="flex items-center gap-3 mb-4">
                 {cfg.icon}
@@ -556,8 +598,8 @@ function AdjustmentModal({
               <Button variant="outline" className="flex-1" onClick={() => setStep("form")}>
                 ← Kembali
               </Button>
-              <Button className="flex-1" onClick={handleConfirm}>
-                <CheckCircle className="w-4 h-4" /> Simpan Penyesuaian
+              <Button className="flex-1" onClick={handleConfirm} disabled={saving}>
+                <CheckCircle className="w-4 h-4" /> {saving ? "Menyimpan..." : "Simpan Penyesuaian"}
               </Button>
             </>
           )}
@@ -593,53 +635,44 @@ export default function InventoryPage() {
   const [showProductPicker, setShowProductPicker] = useState(false);
   const [pickerSearch, setPickerSearch] = useState("");
 
-  // Local state for movements (simulates appending new mutations)
-  const [movements, setMovements] = useState<InventoryMovement[]>(mockMovements);
+  const [movements, setMovements] = useState<InventoryMovement[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
 
-  // Local state for products (simulates stock update)
-  const [products, setProducts] = useState(mockProducts);
+  async function reloadInventory() {
+    const [inventoryRows, movementRows] = await Promise.all([
+      fetchInventory(), fetchMovements({ limit: 100 }),
+    ]);
+    const mappedProducts = inventoryRows.map(mapInventoryRow);
+    setProducts(mappedProducts);
+    setMovements(mapMovementRows(movementRows, mappedProducts));
+  }
 
-  function handleAdjustSubmit(form: AdjustmentForm) {
-    const product = products.find((p) => p.id === form.productId);
-    if (!product) return;
+  useEffect(() => {
+    let active = true;
+    Promise.all([fetchInventory(), fetchMovements({ limit: 100 })])
+      .then(([inventoryRows, movementRows]) => {
+        if (!active) return;
+        const mappedProducts = inventoryRows.map(mapInventoryRow);
+        setProducts(mappedProducts);
+        setMovements(mapMovementRows(movementRows, mappedProducts));
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "Gagal memuat stok.");
+      })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, []);
 
+  async function handleAdjustSubmit(form: AdjustmentForm) {
     const delta =
       form.type === "adjustment_out"
         ? -Math.abs(parseFloat(form.quantity))
         : Math.abs(parseFloat(form.quantity));
-
-    const newStock = product.currentStock + delta;
-
-    // Update product stock
-    setProducts((prev) =>
-      prev.map((p) =>
-        p.id === product.id
-          ? {
-              ...p,
-              currentStock: newStock,
-              stockValue: newStock * p.avgCost,
-            }
-          : p
-      )
-    );
-
-    // Append new movement
-    const newMovement: InventoryMovement = {
-      id: `m-${Date.now()}`,
-      productId: product.id,
-      productName: product.name,
-      productSku: product.sku,
-      movementType: form.type,
-      baseQtyDelta: delta,
-      unitCost: product.avgCost,
-      refType: "adjustment",
-      reason: form.note ? `${form.reason} — ${form.note}` : form.reason,
-      createdBy: "Pak Budi Santoso",
-      createdAt: new Date().toISOString(),
-      runningBalance: newStock,
-    };
-
-    setMovements((prev) => [newMovement, ...prev]);
+    const reason = form.note ? `${form.reason}: ${form.note}` : form.reason;
+    await adjustStock(form.productId, delta, reason, form.type);
+    await reloadInventory();
   }
 
   const filtered = products
@@ -692,6 +725,8 @@ export default function InventoryPage() {
       }
     >
       <div className="space-y-5">
+        {loading && <p role="status" className="text-sm text-gray-500">Memuat stok...</p>}
+        {loadError && <p role="alert" className="text-sm text-red-600">Stok gagal dimuat: {loadError}</p>}
         {/* Stats Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <div className="bg-gradient-to-br from-green-500 to-emerald-600 rounded-2xl p-5 text-white shadow-glow">
@@ -735,11 +770,6 @@ export default function InventoryPage() {
             }`}
           >
             Riwayat Mutasi
-            {movements.length > mockMovements.length && (
-              <span className="ml-2 bg-green-500 text-white text-xs rounded-full px-1.5 py-0.5">
-                {movements.length - mockMovements.length} baru
-              </span>
-            )}
           </button>
         </div>
 
@@ -889,13 +919,10 @@ export default function InventoryPage() {
                   color: "text-gray-600",
                   sign: "?",
                 };
-                const isNew = !mockMovements.find((old) => old.id === m.id);
                 return (
                   <div
                     key={m.id}
-                    className={`flex items-center gap-4 px-5 py-4 hover:bg-gray-50 transition-colors ${
-                      isNew ? "bg-green-50/50" : ""
-                    }`}
+                    className="flex items-center gap-4 px-5 py-4 hover:bg-gray-50 transition-colors"
                   >
                     <div
                       className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${
@@ -913,11 +940,6 @@ export default function InventoryPage() {
                         <p className="text-sm font-semibold text-gray-900 truncate">
                           {m.productName}
                         </p>
-                        {isNew && (
-                          <span className="text-xs bg-green-100 text-green-700 px-1.5 py-0.5 rounded-full font-medium">
-                            Baru
-                          </span>
-                        )}
                       </div>
                       <div className="flex items-center gap-2 mt-0.5 flex-wrap">
                         <span className={`text-xs font-medium ${typeInfo.color}`}>
@@ -947,7 +969,7 @@ export default function InventoryPage() {
                       </p>
                     </div>
                     <div className="text-right hidden sm:block flex-shrink-0 min-w-[100px]">
-                      <p className="text-xs text-gray-500">{m.createdBy}</p>
+                      <p className="text-xs text-gray-500">{m.createdBy || "—"}</p>
                       <p className="text-xs text-gray-300">{formatDateTime(m.createdAt)}</p>
                     </div>
                   </div>

@@ -253,6 +253,14 @@ declare
   v_balance inventory_balances%rowtype;
   v_new_stock numeric(18,4);
 begin
+  if p_mov_type not in ('adjustment_in', 'adjustment_out', 'opening_balance') then
+    raise exception 'INVALID_MOVEMENT_TYPE: Jenis mutasi penyesuaian tidak valid';
+  end if;
+  if (p_delta > 0 and p_mov_type = 'adjustment_out')
+     or (p_delta < 0 and p_mov_type != 'adjustment_out') then
+    raise exception 'INVALID_MOVEMENT_TYPE: Jenis mutasi tidak sesuai dengan perubahan stok';
+  end if;
+
   if p_delta = 0 then
     raise exception 'ZERO_DELTA: Jumlah penyesuaian tidak boleh 0';
   end if;
@@ -292,7 +300,8 @@ begin
     unit_cost, ref_type, reason, created_by
   ) values (
     p_product_id,
-    case when p_delta > 0 then 'adjustment_in'::movement_type
+    case when p_mov_type = 'opening_balance' then 'opening_balance'::movement_type
+         when p_delta > 0 then 'adjustment_in'::movement_type
          else 'adjustment_out'::movement_type end,
     p_delta,
     (select avg_cost from products where id = p_product_id),

@@ -1,0 +1,31 @@
+-- AgroPOS: Fix permissions - paste ini di SQL Editor Supabase
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant all on all routines in schema public to service_role;
+grant all on all tables in schema public to authenticated;
+grant all on all sequences in schema public to authenticated;
+grant select on categories to anon;
+grant select on units to anon;
+grant select on store_settings to anon;
+
+create policy "service_role_bypass_categories"     on categories          for all to service_role using (true) with check (true);
+create policy "service_role_bypass_units"          on units               for all to service_role using (true) with check (true);
+create policy "service_role_bypass_products"       on products            for all to service_role using (true) with check (true);
+create policy "service_role_bypass_product_units"  on product_units       for all to service_role using (true) with check (true);
+create policy "service_role_bypass_inv_bal"        on inventory_balances  for all to service_role using (true) with check (true);
+create policy "service_role_bypass_inv_mov"        on inventory_movements for all to service_role using (true) with check (true);
+create policy "service_role_bypass_customers"      on customers           for all to service_role using (true) with check (true);
+create policy "service_role_bypass_suppliers"      on suppliers           for all to service_role using (true) with check (true);
+create policy "service_role_bypass_sales"          on sales               for all to service_role using (true) with check (true);
+create policy "service_role_bypass_sale_items"     on sale_items          for all to service_role using (true) with check (true);
+create policy "service_role_bypass_sale_payments"  on sale_payments       for all to service_role using (true) with check (true);
+create policy "service_role_bypass_purchases"      on purchases           for all to service_role using (true) with check (true);
+create policy "service_role_bypass_purchase_items" on purchase_items      for all to service_role using (true) with check (true);
+create policy "service_role_bypass_exp_cat"        on expense_categories  for all to service_role using (true) with check (true);
+create policy "service_role_bypass_expenses"       on expenses            for all to service_role using (true) with check (true);
+create policy "service_role_bypass_seasons"        on harvest_seasons     for all to service_role using (true) with check (true);
+create policy "service_role_bypass_markup"         on credit_markup_rates for all to service_role using (true) with check (true);
+create policy "service_role_bypass_credit_sales"   on credit_sales        for all to service_role using (true) with check (true);
+create policy "service_role_bypass_credit_pay"     on credit_payments     for all to service_role using (true) with check (true);
+create policy "service_role_bypass_audit"          on audit_logs          for all to service_role using (true) with check (true);
+create policy "service_role_bypass_settings"       on store_settings      for all to service_role using (true) with check (true);

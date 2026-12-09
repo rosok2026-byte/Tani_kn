@@ -1,9 +1,8 @@
 -- ============================================================
--- AgroPOS — Migration 002: Row Level Security
--- Semua tabel punya RLS aktif, default deny
+-- AgroPOS — Migration 002: Row Level Security (Fixed)
 -- ============================================================
 
--- ─── Helper: ambil role pengguna saat ini ───────────────────
+-- ─── Helper functions ────────────────────────────────────────
 create or replace function get_my_role()
 returns user_role
 language sql
@@ -40,8 +39,7 @@ as $$
   )
 $$;
 
--- ─── Enable RLS pada semua tabel ────────────────────────────
-
+-- ─── Enable RLS ───────────────────────────────────────────────
 alter table profiles                   enable row level security;
 alter table store_settings             enable row level security;
 alter table categories                 enable row level security;
@@ -72,268 +70,160 @@ alter table credit_ledger_entries      enable row level security;
 alter table customer_credit_blocks     enable row level security;
 alter table audit_logs                 enable row level security;
 
--- ─── PROFILES ───────────────────────────────────────────────
--- Semua pengguna aktif bisa lihat profil sendiri
-create policy "profiles: lihat sendiri"
-  on profiles for select
-  using (id = auth.uid());
+-- ─── PROFILES ─────────────────────────────────────────────────
+create policy "profiles_select_own" on profiles for select using (id = auth.uid());
+create policy "profiles_select_staff" on profiles for select using (is_role_any(array['owner','admin']::user_role[]));
+create policy "profiles_update_own"   on profiles for update using (id = auth.uid());
+create policy "profiles_update_owner" on profiles for update using (is_role('owner'));
 
--- Owner/Admin bisa lihat semua profil
-create policy "profiles: owner admin lihat semua"
-  on profiles for select
-  using (is_role_any(array['owner','admin']::user_role[]));
+-- ─── STORE SETTINGS ───────────────────────────────────────────
+create policy "settings_select" on store_settings for select using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
+create policy "settings_all"    on store_settings for all    using (is_role_any(array['owner','admin']::user_role[]));
 
--- Owner bisa update semua; user bisa update diri sendiri
-create policy "profiles: update sendiri"
-  on profiles for update
-  using (id = auth.uid());
+-- ─── KATEGORI, MEREK, SATUAN ──────────────────────────────────
+create policy "categories_select" on categories for select using (true);
+create policy "categories_all"    on categories for all    using (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "profiles: owner update semua"
-  on profiles for update
-  using (is_role('owner'));
+create policy "brands_select" on brands for select using (true);
+create policy "brands_all"    on brands for all    using (is_role_any(array['owner','admin']::user_role[]));
 
--- ─── STORE SETTINGS ─────────────────────────────────────────
-create policy "settings: semua bisa lihat"
-  on store_settings for select
+create policy "units_select" on units for select using (true);
+create policy "units_all"    on units for all    using (is_role_any(array['owner','admin']::user_role[]));
+
+-- ─── PRODUK ───────────────────────────────────────────────────
+create policy "products_select" on products for select
   using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
-
-create policy "settings: owner admin bisa ubah"
-  on store_settings for all
+create policy "products_insert" on products for insert
+  with check (is_role_any(array['owner','admin']::user_role[]));
+create policy "products_update" on products for update
   using (is_role_any(array['owner','admin']::user_role[]));
 
--- ─── KATEGORI, MEREK, SATUAN ─────────────────────────────────
-create policy "categories: semua bisa lihat"
-  on categories for select using (true);
-create policy "categories: owner admin kelola"
-  on categories for all
-  using (is_role_any(array['owner','admin']::user_role[]));
-
-create policy "brands: semua bisa lihat"
-  on brands for select using (true);
-create policy "brands: owner admin kelola"
-  on brands for all
-  using (is_role_any(array['owner','admin']::user_role[]));
-
-create policy "units: semua bisa lihat"
-  on units for select using (true);
-create policy "units: owner admin kelola"
-  on units for all
-  using (is_role_any(array['owner','admin']::user_role[]));
-
--- ─── PRODUK ──────────────────────────────────────────────────
--- Semua bisa lihat produk (subsidi tetap tampil tapi tidak bisa dijual)
-create policy "products: semua bisa lihat"
-  on products for select
+create policy "product_units_select" on product_units for select
   using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
-
--- Owner/Admin bisa kelola; Gudang bisa lihat saja
-create policy "products: owner admin kelola"
-  on products for insert
+create policy "product_units_all"    on product_units for all
   using (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "products: owner admin update"
-  on products for update
-  using (is_role_any(array['owner','admin']::user_role[]));
-
--- Hanya owner yang bisa ubah flag is_subsidized — dikontrol juga di fungsi
--- product_units: semua bisa lihat, owner/admin kelola
-create policy "product_units: lihat"
-  on product_units for select
+-- ─── INVENTORI ────────────────────────────────────────────────
+create policy "inv_balances_select" on inventory_balances for select
   using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
+create policy "inv_balances_update" on inventory_balances for update
+  using (is_role_any(array['owner','admin','gudang']::user_role[]));
 
-create policy "product_units: owner admin kelola"
-  on product_units for all
-  using (is_role_any(array['owner','admin']::user_role[]));
-
--- ─── INVENTORI ───────────────────────────────────────────────
-create policy "inv_balances: lihat"
-  on inventory_balances for select
+create policy "inv_movements_select" on inventory_movements for select
   using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
+create policy "inv_movements_insert" on inventory_movements for insert
+  with check (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
 
--- Hanya sistem (service role / fungsi DB) yang boleh update
-create policy "inv_balances: service update"
-  on inventory_balances for update
-  using (is_role_any(array['owner','admin']::user_role[]));
-
--- Movements: semua bisa lihat; hanya sistem yang bisa insert
-create policy "inv_movements: lihat"
-  on inventory_movements for select
-  using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
-
-create policy "inv_movements: insert via fungsi"
-  on inventory_movements for insert
-  using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
-
--- ─── PELANGGAN ───────────────────────────────────────────────
-create policy "customers: lihat"
-  on customers for select
+-- ─── PELANGGAN & SUPPLIER ─────────────────────────────────────
+create policy "customers_select" on customers for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-
-create policy "customers: owner admin kelola"
-  on customers for all
+create policy "customers_insert" on customers for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "customers_update" on customers for update
   using (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "customers: kasir bisa insert"
-  on customers for insert
-  using (is_role('kasir'));
-
--- ─── SUPPLIER ────────────────────────────────────────────────
-create policy "suppliers: owner admin kasir lihat"
-  on suppliers for select
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
-
-create policy "suppliers: owner admin kelola"
-  on suppliers for all
+create policy "suppliers_select" on suppliers for select
+  using (is_role_any(array['owner','admin','kasir','gudang']::user_role[]));
+create policy "suppliers_all"    on suppliers for all
   using (is_role_any(array['owner','admin']::user_role[]));
 
--- ─── PENJUALAN ───────────────────────────────────────────────
-create policy "sales: owner admin lihat semua"
-  on sales for select
+-- ─── PENJUALAN ────────────────────────────────────────────────
+create policy "sales_select_staff"  on sales for select
   using (is_role_any(array['owner','admin']::user_role[]));
-
--- Kasir hanya lihat transaksi miliknya sendiri
-create policy "sales: kasir lihat milik sendiri"
-  on sales for select
+create policy "sales_select_kasir"  on sales for select
   using (cashier_id = auth.uid() and is_role('kasir'));
-
-create policy "sales: insert via finalize_sale"
-  on sales for insert
+create policy "sales_insert"        on sales for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "sales_update"        on sales for update
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
 
--- Hanya sistem yang update (void, status)
-create policy "sales: void oleh owner admin kasir"
-  on sales for update
+create policy "sale_items_select" on sale_items for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "sale_items_insert" on sale_items for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "sale_items: lihat"
-  on sale_items for select
+create policy "sale_payments_select" on sale_payments for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "sale_items: insert"
-  on sale_items for insert
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "sale_payments_insert" on sale_payments for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "sale_payments: lihat"
-  on sale_payments for select
+create policy "sale_returns_select" on sale_returns for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "sale_payments: insert"
-  on sale_payments for insert
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "sale_returns_insert" on sale_returns for insert
+  with check (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "sale_returns: lihat"
-  on sale_returns for select
+create policy "sale_return_items_select" on sale_return_items for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "sale_returns: insert"
-  on sale_returns for insert
-  using (is_role_any(array['owner','admin']::user_role[]));
+create policy "sale_return_items_insert" on sale_return_items for insert
+  with check (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "sale_return_items: lihat"
-  on sale_return_items for select
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "sale_return_items: insert"
-  on sale_return_items for insert
-  using (is_role_any(array['owner','admin']::user_role[]));
-
--- ─── PEMBELIAN ───────────────────────────────────────────────
-create policy "purchases: lihat"
-  on purchases for select
+-- ─── PEMBELIAN ────────────────────────────────────────────────
+create policy "purchases_select" on purchases for select
+  using (is_role_any(array['owner','admin','gudang']::user_role[]));
+create policy "purchases_all"    on purchases for all
   using (is_role_any(array['owner','admin','gudang']::user_role[]));
 
-create policy "purchases: owner admin gudang kelola"
-  on purchases for all
+create policy "purchase_items_select" on purchase_items for select
   using (is_role_any(array['owner','admin','gudang']::user_role[]));
+create policy "purchase_items_insert" on purchase_items for insert
+  with check (is_role_any(array['owner','admin','gudang']::user_role[]));
 
-create policy "purchase_items: lihat"
-  on purchase_items for select
-  using (is_role_any(array['owner','admin','gudang']::user_role[]));
-create policy "purchase_items: insert"
-  on purchase_items for insert
-  using (is_role_any(array['owner','admin','gudang']::user_role[]));
-
--- ─── PENGELUARAN ─────────────────────────────────────────────
-create policy "expense_categories: lihat"
-  on expense_categories for select
+-- ─── PENGELUARAN ──────────────────────────────────────────────
+create policy "expense_categories_select" on expense_categories for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "expense_categories: owner admin kelola"
-  on expense_categories for all
+create policy "expense_categories_all"    on expense_categories for all
   using (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "expenses: owner admin lihat semua"
-  on expenses for select
+create policy "expenses_select_staff" on expenses for select
   using (is_role_any(array['owner','admin']::user_role[]));
-create policy "expenses: kasir lihat milik sendiri"
-  on expenses for select
+create policy "expenses_select_kasir" on expenses for select
   using (created_by = auth.uid() and is_role('kasir'));
-create policy "expenses: insert"
-  on expenses for all
+create policy "expenses_all"          on expenses for all
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
 
--- ─── BON / KREDIT ────────────────────────────────────────────
-create policy "seasons: lihat"
-  on harvest_seasons for select
+-- ─── BON / KREDIT ─────────────────────────────────────────────
+create policy "seasons_select" on harvest_seasons for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "seasons: owner kelola"
-  on harvest_seasons for all
+create policy "seasons_all"    on harvest_seasons for all
   using (is_role('owner'));
 
-create policy "markup_rates: lihat"
-  on credit_markup_rates for select
+create policy "markup_rates_select" on credit_markup_rates for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "markup_rates: owner kelola"
-  on credit_markup_rates for all
+create policy "markup_rates_all"    on credit_markup_rates for all
   using (is_role('owner'));
 
-create policy "cust_season_stats: owner admin lihat"
-  on customer_season_stats for select
+create policy "cust_season_stats_select" on customer_season_stats for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "cust_season_stats: owner admin kelola"
-  on customer_season_stats for all
+create policy "cust_season_stats_all"    on customer_season_stats for all
   using (is_role_any(array['owner','admin']::user_role[]));
 
-create policy "credit_sales: owner admin kasir lihat"
-  on credit_sales for select
+create policy "credit_sales_select" on credit_sales for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "credit_sales: insert update"
-  on credit_sales for all
+create policy "credit_sales_all"    on credit_sales for all
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "credit_payments: lihat"
-  on credit_payments for select
+create policy "credit_payments_select" on credit_payments for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "credit_payments: insert"
-  on credit_payments for all
+create policy "credit_payments_all"    on credit_payments for all
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "credit_allocations: lihat"
-  on credit_payment_allocations for select
+create policy "credit_allocations_select" on credit_payment_allocations for select
   using (is_role_any(array['owner','admin','kasir']::user_role[]));
-create policy "credit_allocations: insert"
-  on credit_payment_allocations for insert
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "credit_allocations_insert" on credit_payment_allocations for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "ledger: lihat"
-  on credit_ledger_entries for select
+create policy "ledger_select" on credit_ledger_entries for select
   using (is_role_any(array['owner','admin']::user_role[]));
-create policy "ledger: insert via fungsi"
-  on credit_ledger_entries for insert
-  using (is_role_any(array['owner','admin','kasir']::user_role[]));
+create policy "ledger_insert" on credit_ledger_entries for insert
+  with check (is_role_any(array['owner','admin','kasir']::user_role[]));
 
-create policy "blocks: owner admin lihat"
-  on customer_credit_blocks for select
+create policy "blocks_select" on customer_credit_blocks for select
   using (is_role_any(array['owner','admin']::user_role[]));
-create policy "blocks: insert update"
-  on customer_credit_blocks for all
+create policy "blocks_all"    on customer_credit_blocks for all
   using (is_role_any(array['owner','admin']::user_role[]));
 
--- ─── AUDIT LOG ───────────────────────────────────────────────
--- Hanya owner dan admin yang bisa lihat
-create policy "audit: owner admin lihat"
-  on audit_logs for select
+-- ─── AUDIT LOG ────────────────────────────────────────────────
+create policy "audit_select" on audit_logs for select
   using (is_role_any(array['owner','admin']::user_role[]));
-
--- Semua pengguna bisa insert (sistem menulis log)
-create policy "audit: semua insert"
-  on audit_logs for insert
-  using (true);
-
--- TIDAK ADA UPDATE / DELETE pada audit_log — dikontrol di DB level
--- Cabut hak di migration 003
+create policy "audit_insert" on audit_logs for insert
+  with check (true);

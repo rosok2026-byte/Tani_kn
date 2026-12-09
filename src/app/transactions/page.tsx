@@ -1,20 +1,67 @@
 "use client";
 
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useEffect } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { mockSales } from "@/data/mockData";
 import { formatIDR, formatDateTime, formatDate, PAYMENT_METHOD_LABELS } from "@/lib/utils";
-import type { Sale } from "@/types";
+import { fetchSales, voidSale as voidSaleRequest, type SaleRow } from "@/lib/api";
+import type { Sale, SaleItem, SalePayment } from "@/types";
 import {
   Search, Eye, Printer, XCircle, Download, Star,
   CheckCircle, TrendingDown, X, User,
   Calendar, Hash, Banknote, AlertTriangle, Info,
   ArrowLeft, Receipt,
 } from "lucide-react";
+
+function mapSaleRow(row: SaleRow): Sale {
+  return {
+    id: row.id,
+    number: row.number,
+    customerId: row.customer_id ?? undefined,
+    customerName: row.customer_name,
+    priceType: row.price_type as Sale["priceType"],
+    status: row.status as Sale["status"],
+    items: (row.sale_items ?? []).map((item): SaleItem => ({
+      id: item.id,
+      productId: item.product_id,
+      productName: item.product_name ?? "Produk",
+      productSku: item.sku ?? "",
+      unitId: item.unit_id,
+      unitName: item.unit_name ?? "",
+      quantity: item.quantity,
+      conversionFactor: item.conversion_factor,
+      baseQuantity: item.base_quantity,
+      cashUnitPrice: item.cash_unit_price,
+      creditUnitPrice: item.credit_unit_price,
+      markupPercent: item.markup_percent,
+      unitPriceApplied: item.unit_price_applied,
+      discount: item.discount,
+      lineTotal: item.line_total,
+      unitCostSnapshot: item.unit_cost_snapshot,
+    })),
+    payments: (row.sale_payments ?? []).map((payment): SalePayment => ({
+      id: payment.id,
+      method: payment.method as SalePayment["method"],
+      amount: payment.amount,
+      reference: payment.reference ?? undefined,
+      change: payment.change_given,
+    })),
+    subtotal: row.subtotal,
+    discountTotal: row.discount_total,
+    taxTotal: row.tax_total,
+    total: row.total,
+    paidTotal: row.paid_total,
+    cashierId: "",
+    cashierName: row.cashier_name || "—",
+    voidedAt: row.voided_at ?? undefined,
+    voidReason: row.void_reason ?? undefined,
+    createdAt: row.created_at,
+    updatedAt: row.created_at,
+  };
+}
 
 // ─── Modal Detail Transaksi ───────────────────────────────────
 function DetailModal({ sale, onClose, onVoid, onPrint }: {
@@ -387,7 +434,7 @@ function PrintModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
 
               <div className="border-t border-dashed border-gray-300 my-2" />
               <div className="text-center text-xs text-gray-400">Terima kasih atas kepercayaan Anda!</div>
-              <div className="text-center text-xs text-gray-300 mt-1">AgroPOS v2.0</div>
+              <div className="text-center text-xs text-gray-300 mt-1">Tani_Kun v2.0</div>
             </div>
           </div>
 
@@ -421,7 +468,7 @@ function PrintModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
 function VoidModal({ sale, onClose, onConfirm }: {
   sale: Sale;
   onClose: () => void;
-  onConfirm: (saleId: string, reason: string) => void;
+  onConfirm: (saleId: string, reason: string) => Promise<void>;
 }) {
   const [reason, setReason] = useState("");
   const [customReason, setCustomReason] = useState("");
@@ -442,9 +489,14 @@ function VoidModal({ sale, onClose, onConfirm }: {
   async function handleConfirm() {
     if (!finalReason.trim()) { setError("Alasan void wajib diisi"); return; }
     setSaving(true);
-    await new Promise(r => setTimeout(r, 600));
-    onConfirm(sale.id, finalReason);
-    setSaving(false);
+    setError("");
+    try {
+      await onConfirm(sale.id, finalReason);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Transaksi gagal dibatalkan.");
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -468,6 +520,7 @@ function VoidModal({ sale, onClose, onConfirm }: {
         </div>
 
         <div className="p-6 space-y-5">
+          {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
           {/* Warning */}
           <div className="flex items-start gap-3 p-4 bg-red-50 border border-red-200 rounded-2xl">
             <AlertTriangle className="w-5 h-5 text-red-500 flex-shrink-0 mt-0.5" />
@@ -569,7 +622,24 @@ export default function TransactionsPage() {
   const [voidSale, setVoidSale] = useState<Sale | null>(null);
 
   // State lokal untuk sales (agar void langsung update UI)
-  const [sales, setSales] = useState<Sale[]>(mockSales);
+  const [sales, setSales] = useState<Sale[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetchSales({ page_size: 100 })
+      .then((result) => {
+        if (active) setSales(result.data.map(mapSaleRow));
+      })
+      .catch((error: unknown) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "Gagal memuat transaksi.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, []);
 
   const filtered = sales.filter(s => {
     const matchSearch =
@@ -587,7 +657,8 @@ export default function TransactionsPage() {
     totalSales: sales.filter(s => s.status === "completed").reduce((s, t) => s + t.total, 0),
   };
 
-  function handleVoidConfirm(saleId: string, reason: string) {
+  async function handleVoidConfirm(saleId: string, reason: string) {
+    await voidSaleRequest(saleId, reason);
     setSales(prev => prev.map(s =>
       s.id === saleId
         ? {
@@ -690,7 +761,11 @@ export default function TransactionsPage() {
 
         {/* Table */}
         <Card className="p-0 overflow-hidden">
-          {filtered.length === 0 ? (
+          {loading ? (
+            <p role="status" className="py-16 text-center text-sm text-gray-500">Memuat transaksi...</p>
+          ) : loadError ? (
+            <p role="alert" className="py-16 text-center text-sm text-red-600">Transaksi gagal dimuat: {loadError}</p>
+          ) : filtered.length === 0 ? (
             <div className="text-center py-16 text-gray-400">
               <Receipt className="w-12 h-12 mx-auto mb-3 opacity-20" />
               <p className="font-medium">Tidak ada transaksi ditemukan</p>
